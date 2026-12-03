@@ -1,0 +1,37 @@
+const fs=require('fs'),assert=require('assert'),{JSDOM}=require('../../ui-runtime/node_modules/jsdom');
+const root='repo/widgets/moad-20261203-r21',H=require('../widgets/moad-20261203-r21/has-core.js'),A=require('../widgets/moad-20261203-r21/has-items.js'),f=JSON.parse(fs.readFileSync('deliverables/r21/ui-fixture.json')),checks=[];
+const clone=v=>JSON.parse(JSON.stringify(v)),cols=rr=>Object.fromEntries([...new Set(['id',...rr.flatMap(r=>Object.keys(r))])].map(k=>[k,rr.map(r=>r[k])])),wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn){for(let i=0;i<350;i++){if(fn())return;await wait(10)}throw Error('Timeout '+fn)}
+async function page(role){const db=clone(f),dom=new JSDOM(fs.readFileSync(root+'/has-results.html','utf8'),{url:'https://mahmboud.github.io/grist-fiche-esms/widgets/moad-20261203-r21/has-results.html',runScripts:'outside-only'}),w=dom.window,reads=[],writes=[];let tick;
+ w.setInterval=fn=>{tick=fn;return 0};w.Blob=Blob;w.Response=Response;w.DecompressionStream=DecompressionStream;w.HTMLDialogElement.prototype.showModal=function(){this.open=true};w.HTMLDialogElement.prototype.close=function(){this.open=false};
+ w.grist={ready:async()=>{},onRecords:()=>{},docApi:{fetchTable:async t=>{reads.push(t);if(role==='unknown')return {id:[]};if(t==='ADMIN_OUTILS')return {id:role==='owner'?[1]:[]};if(role!=='owner'&&t.startsWith('GristHidden_'))throw Error('Accès refusé');if(t==='DEMANDES_ACCES'&&role!=='owner')return cols([{id:2,EMAIL:'test@example.invalid',STATUT:'Validé',PORTAIL_UGECAM_JSON:JSON.stringify(db.GristHidden_UGECAM),PORTAIL_SITES_JSON:JSON.stringify(db.GristHidden_SITES)}]);return cols(db[t]||[])},applyUserActions:async aa=>writes.push(aa)}};
+ for(const s of w.document.querySelectorAll('script')){const n=s.src&&new URL(s.src).pathname.split('/').pop();if(n&&n!=='grist-plugin-api.js')w.eval(fs.readFileSync(root+'/'+n,'utf8'));else if(!n)w.eval(s.textContent)}
+ return {w,d:w.document,reads,writes,tick:()=>tick(),close:()=>w.close()};}
+function change(p,id,value){p.d.getElementById(id).value=value;p.d.getElementById(id).dispatchEvent(new p.w.Event('change'))}
+(async()=>{
+ const row=(code,ug,id,value)=>({code,ug,ev:{eval_code:id,cotation_chapitre_1:value}}),fake=[row('a',1,'group',4),row('b',1,'group',4),row('c',1,'single',2),row('d',1,'missing',null),row('e',2,'zero',0),row('f',2,'none',' '),{code:'g',ug:3,ev:null}];
+ let stats=A.aggregate(fake,'cotation_chapitre_1');assert.equal(stats[0].mean,3);assert.equal(stats[0].n,2);assert.equal(stats[0].missing,1);assert.equal(stats[1].mean,0);assert.equal(stats[1].n,1);assert.equal(stats[2].mean,null);
+ const conflict=A.aggregate([row('a',1,'x',2),row('b',1,'x',4)],'cotation_chapitre_1')[0];assert.equal(conflict.n,0);assert.equal(conflict.conflicts,1);
+ const nc=A.aggregate([{ug:1,ev:{eval_code:'x','3.6.2_nc':true,'cotation_critere_imperatif_3.6.2':4}}],'cotation_critere_imperatif_3.6.2')[0];assert.equal(nc.n,0);
+ checks.push('Moyennes : regroupements dédupliqués, absence/NC exclus, zéro préservé, incohérences exclues et absence totale sans faux zéro');
+ const all=H.build(f.FINESS_CATALOGUE,f.DONNEES_PUBLIQUES,f.ESMS);
+ for(const role of ['owner','editor']){
+  const p=await page(role);await until(()=>!p.d.getElementById('content').hidden);assert.equal(p.d.querySelector('#update').hidden,role!=='owner');assert(p.d.querySelector('#items-view').hidden);
+  p.d.querySelector('#tab-items').click();assert(!p.d.querySelector('#items-view').hidden);assert(p.d.querySelector('#establishments-view').hidden);assert.equal(p.d.querySelectorAll('#item-select option').length,72);assert.equal(p.d.querySelectorAll('#item-nav button').length,4);
+  const expected=A.aggregate(all.filter(r=>!r.closed),'cotation_chapitre_1');const display=[...p.d.querySelectorAll('#item-chart tr')];assert.equal(display.length,expected.length);
+  for(const g of expected){const name=f.GristHidden_UGECAM.find(u=>u.id===g.ug).UGECAM,r=display.find(r=>r.textContent.includes(name));assert(r);assert.equal(r.querySelectorAll('td')[1].textContent,(g.mean===null?'—':g.mean.toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2})+' / 4'));assert.equal(+r.querySelectorAll('td')[2].textContent,g.n);}
+  const names=display.map(r=>r.querySelector('th').textContent);assert.deepEqual(names,[...names].sort((a,b)=>a.localeCompare(b,'fr',{sensitivity:'base',numeric:true})));
+  checks.push(role+' : 72 items, quatre groupes, graphique alphabétique et moyennes recalculées indépendamment sur les données du fichier livré');
+  change(p,'item-select','cotation_globale_thematique_0.4');assert(p.d.querySelector('#item-title').textContent.includes('Expression et participation'));assert.equal(p.d.querySelectorAll('.item-group.selected')[0].textContent,'Thématiques9 items');
+  change(p,'item-select','cotation_objectif_1.1');assert(p.d.querySelector('#item-title').textContent.includes('bientraitance'));p.d.querySelector('[data-item-group="Critères impératifs"]').click();assert.equal(p.d.querySelectorAll('#item-buttons button').length,18);
+  change(p,'ugecam','10');assert.equal(p.d.querySelectorAll('#item-chart tr').length,1);assert(p.d.querySelector('#item-chart').textContent.includes('UGECAM ILE DE FRANCE'));p.d.querySelector('#item-chart button').click();assert.equal(p.d.querySelector('#item-ugecam').value,'10');
+  const selected=p.d.querySelector('#item-select').value;await p.tick();assert.equal(p.d.querySelector('#item-select').value,selected);assert.equal(p.d.querySelector('#item-ugecam').value,'10');assert(!p.d.querySelector('#items-view').hidden);
+  change(p,'ugecam','');change(p,'item-ugecam','');const alouette=p.d.querySelector('[data-item-open="850000332"]');assert(alouette);alouette.click();assert(p.d.querySelector('#detail').open);assert.deepEqual([...p.d.querySelectorAll('.chapter strong')].map(x=>x.textContent),['3,72/4','3,92/4','3,74/4']);p.d.querySelector('#close-detail').click();
+  change(p,'publication','missing');assert(![...p.d.querySelectorAll('#item-chart .item-average')].some(x=>x.textContent!=='—'));assert(p.d.querySelector('#item-details').textContent.includes('Aucune évaluation'));
+  change(p,'publication','');change(p,'level','C');const rr=all.filter(r=>!r.closed&&r.level==='C');assert.equal([...p.d.querySelectorAll('#item-chart tr')].reduce((n,r)=>n+Number(r.querySelectorAll('td')[2].textContent),0),A.aggregate(rr,selected).reduce((n,g)=>n+g.n,0));
+  p.d.querySelector('#search').value='aucun-resultat-impossible';p.d.querySelector('#search').dispatchEvent(new p.w.Event('input'));assert(p.d.querySelector('#item-chart').textContent.includes('Aucun établissement'));
+  assert.equal(p.writes.length,0);checks.push(role+' : sélection, groupes, filtres synchronisés, tableau détaillé et ouverture des fiches ; état conservé au rafraîchissement ; aucune écriture');p.close();
+ }
+ const p=await page('unknown');await until(()=>p.d.querySelector('#status').textContent.includes('Accès réservé'));assert(p.d.querySelector('#content').hidden);assert.deepEqual(p.reads,['FINESS_ACCES_PAGE']);assert.equal(p.writes.length,0);p.close();checks.push('Compte non validé : garde existante conservée, aucun chargement des cotations');
+ const result={passed:checks.length,checks,limits:['Tests DOM/API simulée ; aucune connexion au document Grist en production.']};fs.writeFileSync('deliverables/r21/tests.json',JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));
+})().catch(e=>{console.error(e);process.exit(1)});
